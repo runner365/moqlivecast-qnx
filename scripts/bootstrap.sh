@@ -13,8 +13,9 @@ UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/runner365/moqlivecast.git}"
 # MOQ_STREAM_DEBUG），以及 flv2moqtransport_client 的命令行参数、日志文件
 # 和 --only-video / --only-audio 选项（测量时只推视频，排除音频干扰）。
 # 2f207eaa 修复了"发布必须同时有音视频两路"的过严检查，纯视频源现在可用。
+# 8b5ac56f 优化了重传策略（弱网下不再因单个 chunk 重传超限而关闭整条会话）。
 # 升级方式：改这里的 SHA，然后重新跑本脚本与 build.sh 验证。
-UPSTREAM_REF="${UPSTREAM_REF:-2f207eaab8d9acb2c3db50e72a61188f9d66fd8d}"
+UPSTREAM_REF="${UPSTREAM_REF:-8b5ac56f4e75a697af6b8a509c975c88e6c2a87f}"
 UP_DIR="${UP_DIR:-$ROOT/upstream}"
 
 if [ -d "$UP_DIR/.git" ]; then
