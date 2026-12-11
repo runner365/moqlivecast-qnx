@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# 为 QNX 交叉编译 OpenSSL 3.5.x（必须带 QUIC API）。
+# Cross-compile OpenSSL 3.5.x for QNX (the QUIC API is required).
 #
-# 为什么必须自己编：
-#   - 代码用了 SSL_set_quic_tls_cbs，这是 OpenSSL 3.5 才有的 QUIC API；
-#     QNX SDP 自带的是 3.0.x，运行时 undefined symbol。
-# 为什么用静态库：
-#   - 系统里已有 libssl.so.3（3.0.x），动态链接会 SONAME 冲突。
-# 为什么要包装脚本：
-#   - qcc 不认 -MF，见 scripts/qcc-nodep。
+# Why build it at all:
+#   - the code calls SSL_set_quic_tls_cbs, a QUIC API that only exists in
+#     OpenSSL 3.5; the QNX SDP ships 3.0.x, which fails at load time with an
+#     undefined symbol.
+# Why static libraries:
+#   - the image already contains libssl.so.3 (3.0.x); linking dynamically would
+#     collide on the SONAME.
+# Why the wrapper script:
+#   - qcc cannot parse -MF; see scripts/qcc-nodep.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -26,26 +28,26 @@ case "$ARCH" in
   *) echo "usage: $0 [x86_64|aarch64]" >&2; exit 2 ;;
 esac
 
-: "${QNX_HOST:?先 source ~/qnx800/qnxsdp-env.sh}"
-[ -d "$ROOT/upstream" ] || { echo "upstream/ 不存在，先跑 scripts/bootstrap.sh" >&2; exit 1; }
+: "${QNX_HOST:?source ~/qnx800/qnxsdp-env.sh first}"
+[ -d "$ROOT/upstream" ] || { echo "upstream/ is missing; run scripts/bootstrap.sh first" >&2; exit 1; }
 
 SRC="$ROOT/upstream/3rdparty/openssl-3.5.8"
 BUILD="$ROOT/build-qnx-$ARCH"
 INSTALL="$BUILD/openssl_install"
 
-[ -d "$SRC" ] || { echo "找不到 $SRC" >&2; exit 1; }
+[ -d "$SRC" ] || { echo "$SRC not found" >&2; exit 1; }
 
-# 已经编好且是 QNX 版就跳过
+# Skip if an existing build is already a QNX build
 if [ -f "$INSTALL/lib/libssl.a" ]; then
   bad=$("$QNX_HOST/usr/bin/$NM_TOOL" "$INSTALL/lib/libcrypto.a" 2>/dev/null \
         | grep -c "__errno_location" || true)
   if [ "${bad:-1}" -eq 0 ] && \
      "$QNX_HOST/usr/bin/$NM_TOOL" "$INSTALL/lib/libssl.a" 2>/dev/null \
         | grep -q SSL_set_quic_tls_cbs; then
-    echo "==> $ARCH 的 OpenSSL 已是 QNX 版，跳过"
+    echo "==> OpenSSL for $ARCH is already a QNX build, skipping"
     exit 0
   fi
-  echo "==> 现有 OpenSSL 是宿主版，重编"
+  echo "==> the existing OpenSSL is a host build, rebuilding"
 fi
 
 WRAP="$ROOT/scripts/qcc-nodep"
@@ -61,20 +63,20 @@ rm -f Makefile configdata.pm
   AR="$AR_TOOL" RANLIB="$RANLIB_TOOL" \
   "$OS_TARGET"
 
-echo "==> 编译（只编库，跳过 apps/tests）"
+echo "==> building (libraries only; apps and tests are skipped)"
 make -j"$(nproc 2>/dev/null || echo 4)" build_libs
 
-echo "==> 校验产物"
+echo "==> verifying the artifacts"
 bad=$("$QNX_HOST/usr/bin/$NM_TOOL" libcrypto.a 2>/dev/null | grep -c "__errno_location" || true)
 if [ "${bad:-1}" -ne 0 ]; then
-  echo "错误：libcrypto.a 仍含 glibc 符号（$bad 处），说明没走 qcc" >&2
+  echo "ERROR: libcrypto.a still contains glibc symbols ($bad of them); it was not built with qcc" >&2
   exit 1
 fi
 "$QNX_HOST/usr/bin/$NM_TOOL" libssl.a 2>/dev/null | grep -q SSL_set_quic_tls_cbs || {
-  echo "错误：libssl.a 里没有 SSL_set_quic_tls_cbs" >&2; exit 1; }
+  echo "ERROR: libssl.a does not contain SSL_set_quic_tls_cbs" >&2; exit 1; }
 
 mkdir -p "$INSTALL/lib" "$INSTALL/include"
 cp libssl.a libcrypto.a "$INSTALL/lib/"
 cp -r include/* "$INSTALL/include/"
 
-echo "==> 完成：$INSTALL/lib/{libssl.a,libcrypto.a}"
+echo "==> done: $INSTALL/lib/{libssl.a,libcrypto.a}"

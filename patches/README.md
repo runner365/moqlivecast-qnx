@@ -1,32 +1,35 @@
-# 上游改动记录（源码级 QNX 支持）
+# Upstream changes (source-level QNX support)
 
-本仓库**不携带源码补丁**：QNX 8.0 所需的源码改动已经直接合入上游
-[moqlivecast](https://github.com/runner365/moqlivecast)。
+This repository **carries no source patches**: the source changes QNX 8.0 needs
+are merged directly into the upstream
+[moqlivecast](https://github.com/runner365/moqlivecast).
 
-本文件记录这些改动的来源，供评审核对。
+This file records where those changes came from, so a reviewer can check them.
 
-## 已合入上游
+## Merged upstream
 
-| 内容 | 上游 commit | 涉及文件 |
+| change | upstream commit | files touched |
 |---|---|---|
-| 补全 POSIX 头文件（`int64_t` / `sockaddr_in6`） | [`ba473628`](https://github.com/runner365/moqlivecast/commit/ba473628858d) | `logger/logger.c`、`moq_transport_client/include/moq_transport_client.h` |
-| 用 qcc 交叉编译 OpenSSL（QNX 分支） | [`32cc9383`](https://github.com/runner365/moqlivecast/commit/32cc93834c0d) | `CMakeLists.txt` |
-| 安装完整 OpenSSL 头文件树（`e_ostime.h` 缺失） | [`bfd98970`](https://github.com/runner365/moqlivecast/commit/bfd9897071d1) | `CMakeLists.txt` |
+| complete POSIX headers (`int64_t`, `sockaddr_in6`) | [`ba473628`](https://github.com/runner365/moqlivecast/commit/ba473628858d) | `logger/logger.c`, `moq_transport_client/include/moq_transport_client.h` |
+| cross-compile OpenSSL with qcc (QNX branch) | [`32cc9383`](https://github.com/runner365/moqlivecast/commit/32cc93834c0d) | `CMakeLists.txt` |
+| install the whole OpenSSL header tree (`e_ostime.h` was missing) | [`bfd98970`](https://github.com/runner365/moqlivecast/commit/bfd9897071d1) | `CMakeLists.txt` |
 
-`scripts/bootstrap.sh` 检出**固定 commit**（见脚本里的 `UPSTREAM_REF`），保证可复现。
+`scripts/bootstrap.sh` checks out a **pinned commit** (`UPSTREAM_REF` in that
+script), which is what makes the build reproducible.
 
-## 为什么这两处必须在上游修
+## Why two of these had to be fixed upstream
 
-### 1. `int64_t` 不完整
+### 1. `int64_t` was not available
 
 ```text
 logger.c:40:8: error: unknown type name 'int64_t'
 ```
 
-Linux 上 `<sys/types.h>` 的包含链会间接带出 `<stdint.h>`，QNX 不保证。
-这是代码的隐式依赖——正确做法是显式包含，而不是在移植层绕。
+On Linux the include chain of `<sys/types.h>` happens to pull in `<stdint.h>`;
+QNX does not guarantee that. This was an implicit dependency in the code — the
+right fix is to include it explicitly, not to work around it in a porting layer.
 
-### 2. OpenSSL 被编成了 Linux 版
+### 2. OpenSSL was silently built for Linux
 
 ```text
 undefined reference to `__errno_location'
@@ -34,23 +37,25 @@ undefined reference to `__ctype_b_loc'
 undefined reference to `getcontext'
 ```
 
-QNX 在 CMake 里同样满足 `UNIX`，所以 `OPENSSL_TARGET` 会正确选成
-`linux-x86_64` / `linux-aarch64`——**真正的问题是 `Configure` 没有收到 `CC`**，
-OpenSSL 于是退回系统的 `cc`（gcc），编出一份 Linux 静态库。
+QNX satisfies CMake's `UNIX` test too, so `OPENSSL_TARGET` was selected correctly
+as `linux-x86_64` / `linux-aarch64`. The real problem was that **`Configure` never
+received `CC`**, so OpenSSL fell back to the system `cc` (gcc) and produced a
+Linux static library.
 
-修法：
+The fix:
 
-- 显式传 `CC=qcc -V<variant>`、`AR`、`RANLIB`
-- 关闭 QNX 上不存在的组件：`no-tests no-asm no-async no-afalgeng`
-- 只构建 `build_libs`（apps 会失败：qcc 不解析 `-MF`）
+- pass `CC=qcc -V<variant>`, `AR` and `RANLIB` explicitly
+- disable components that do not exist on QNX: `no-tests no-asm no-async no-afalgeng`
+- build `build_libs` only (apps fail because qcc cannot parse `-MF`)
 
-## 保留的兼容逻辑
+## The compatibility path that was kept
 
-`scripts/bootstrap.sh` 仍支持 `patches/*.patch`，并且是**幂等**的：
+`scripts/bootstrap.sh` still supports `patches/*.patch`, and is **idempotent**:
 
-- 补丁已在源码中 → 跳过
-- 补丁未应用 → 打上
-- 打不上（冲突）→ 报错退出
+- patch already in the source → skipped
+- patch not yet applied → applied
+- patch does not apply (conflict) → error and exit
 
-这个机制留给未来的实验性改动：需要临时偏离上游时，把补丁放进 `patches/` 即可，
-不会和上游冲突。
+That mechanism is kept for future experiments: when a temporary deviation from
+upstream is needed, drop a patch into `patches/` and it will not conflict with the
+pinned checkout.

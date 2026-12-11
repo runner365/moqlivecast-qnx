@@ -1,9 +1,10 @@
 #!/bin/bash
-# qcc 的包装脚本：过滤掉 qcc 不认识的依赖生成参数。
+# qcc wrapper: drop dependency-generation flags that qcc cannot parse.
 #
-# 原因：qcc 的选项解析层会把 -MF 后面的文件名当成第二个输入文件，报
+# Why: qcc's option parser treats the filename after -MF as a second input file
+# and fails with
 #   cc: Can't specify -P, -C, -E, -c or -S with -o and have multiple files
-# OpenSSL 的 Makefile 每行编译都带 -MMD -MF，所以必须过滤。
+# OpenSSL's Makefile passes -MMD -MF on every compile line, so they must go.
 args=()
 skip=0
 for a in "$@"; do

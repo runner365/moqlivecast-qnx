@@ -1,7 +1,8 @@
 # yaml-cpp
 
-[yaml-cpp](https://github.com/jbeder/yaml-cpp) 是一个 YAML 1.2 的 C++ 解析器与生成器。
-它是 QNX 生态里缺失的常见依赖之一（`qnx-ports` 有 `libyaml`（C 库），但没有 `yaml-cpp`）。
+[yaml-cpp](https://github.com/jbeder/yaml-cpp) is a YAML 1.2 parser and emitter
+for C++. It is one of the common dependencies missing from the QNX ecosystem:
+`qnx-ports` provides `libyaml` (the C library) but not `yaml-cpp`.
 
 **NOTE**: QNX ports are only supported from a Linux host operating system.
 

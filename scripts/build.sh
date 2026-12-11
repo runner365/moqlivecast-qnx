@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# 一键交叉编译：依赖 → CMake 配置 → 构建
+# One-shot cross build: dependencies -> CMake configure -> build.
 #
 #   ./scripts/build.sh [x86_64|aarch64] [target...]
 #
-# 例：
-#   ./scripts/build.sh x86_64 moq_transport_client
-#   ./scripts/build.sh aarch64 flv2moqtransport_client
+# Examples:
+#   ./scripts/build.sh x86_64                                   # both binaries
+#   ./scripts/build.sh x86_64 moqlivecast
+#   ./scripts/build.sh x86_64 flv2moqtransport_client
+#   ./scripts/build.sh aarch64 moqlivecast flv2moqtransport_client
 #
-# OpenSSL 的交叉编译由 patches/0002 修改后的 CMake 自动完成（openssl_ext 目标），
-# 不需要额外步骤。scripts/build-openssl.sh 仅作为手动排查工具保留。
+# OpenSSL is cross-compiled by the upstream CMake QNX branch (the openssl_ext
+# target), so there is no separate step. scripts/build-openssl.sh is kept only as
+# a manual debugging aid.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,19 +20,21 @@ ROOT="$PWD"
 ARCH="${1:-x86_64}"
 shift || true
 TARGETS=("$@")
-[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(moq_transport_client)
+# Default to the two binaries the README promises; the client library alone is
+# not something a user following the guide wants.
+[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(moqlivecast flv2moqtransport_client)
 
 case "$ARCH" in
   x86_64|aarch64) ;;
   *) echo "usage: $0 [x86_64|aarch64] [target...]" >&2; exit 2 ;;
 esac
 
-: "${QNX_TARGET:?先 source ~/qnx800/qnxsdp-env.sh}"
+: "${QNX_TARGET:?source ~/qnx800/qnxsdp-env.sh first}"
 
-echo "==== 1/3 依赖（libuv >= 1.52）"
+echo "==== 1/3 dependencies (libuv >= 1.52)"
 ./scripts/fetch-deps.sh
 
-echo "==== 2/3 配置 CMake"
+echo "==== 2/3 configure CMake"
 BUILD="$ROOT/build-qnx-$ARCH"
 cmake -S "$ROOT/upstream" -B "$BUILD" \
   -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchain-qnx800-$ARCH.cmake" \
@@ -37,12 +42,12 @@ cmake -S "$ROOT/upstream" -B "$BUILD" \
   -DCMAKE_C_FLAGS="-D_QNX_SOURCE" \
   -DCMAKE_CXX_FLAGS="-D_QNX_SOURCE"
 
-echo "==== 3/3 构建: ${TARGETS[*]}"
+echo "==== 3/3 build: ${TARGETS[*]}"
 for t in "${TARGETS[@]}"; do
   cmake --build "$BUILD" --target "$t" -j"$(nproc 2>/dev/null || echo 4)"
 done
 
 echo
-echo "产物："
+echo "Artifacts:"
 ls -lh "$BUILD"/bin/ 2>/dev/null || true
 find "$BUILD" -maxdepth 2 -name '*.a' | head -10

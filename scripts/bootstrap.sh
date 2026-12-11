@@ -7,14 +7,16 @@ cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/runner365/moqlivecast.git}"
-# 固定 commit，保证任何人任何时候克隆到的都是同一份代码。
-# 该提交包含：QNX 构建支持（POSIX 头文件 + OpenSSL 交叉编译）、
-# media_source C API、per-frame 调试日志（MOQ_CLIENT_DEBUG /
-# MOQ_STREAM_DEBUG），以及 flv2moqtransport_client 的命令行参数、日志文件
-# 和 --only-video / --only-audio 选项（测量时只推视频，排除音频干扰）。
-# 2f207eaa 修复了"发布必须同时有音视频两路"的过严检查，纯视频源现在可用。
-# 8b5ac56f 优化了重传策略（弱网下不再因单个 chunk 重传超限而关闭整条会话）。
-# 升级方式：改这里的 SHA，然后重新跑本脚本与 build.sh 验证。
+# A pinned commit, so everyone clones byte-identical code at any time.
+# It contains: QNX build support (POSIX headers + OpenSSL cross-compile), the
+# media_source C API, per-frame diagnostics (MOQ_CLIENT_DEBUG /
+# MOQ_STREAM_DEBUG), and the publisher's CLI options, log file, and
+# --only-video / --only-audio (used to publish video only while measuring).
+# 2f207eaa relaxed the "publish needs both audio and video" check, so a
+# video-only source (what a camera sends) can publish.
+# 8b5ac56f made retransmissions respect cwnd and pacing instead of bypassing
+# them, which removed the retransmission storms that could close the session.
+# To upgrade: change the SHA here, then re-run this script and build.sh.
 UPSTREAM_REF="${UPSTREAM_REF:-8b5ac56f4e75a697af6b8a509c975c88e6c2a87f}"
 UP_DIR="${UP_DIR:-$ROOT/upstream}"
 
@@ -43,17 +45,18 @@ applied=0
 skipped=0
 for p in "${patches[@]}"; do
   name=$(basename "$p")
-  # 已经合入上游的补丁：反向应用可以成功 => 内容已存在，跳过
+  # A patch already merged upstream: if it reverse-applies cleanly, its content
+  # is already there, so skip it.
   if git -C "$UP_DIR" apply --reverse --check "$p" >/dev/null 2>&1; then
-    echo "    $name  (已在源码中，跳过)"
+    echo "    $name  (already in the source, skipped)"
     skipped=$((skipped + 1))
     continue
   fi
   if git -C "$UP_DIR" apply --index --whitespace=fix "$p"; then
-    echo "    $name  (已应用)"
+    echo "    $name  (applied)"
     applied=$((applied + 1))
   else
-    echo "错误：$name 无法应用，可能上游已改动相关代码" >&2
+    echo "ERROR: $name does not apply; upstream may have changed that code" >&2
     exit 1
   fi
 done
