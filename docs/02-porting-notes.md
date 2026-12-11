@@ -188,3 +188,48 @@ code ran as-is. The port was a build-system and toolchain exercise, not a rewrit
 | server runs in QEMU and listens on 4433 | ✅ `[wt-server] listening on 0.0.0.0:4433` |
 | publish from a host client, play with `moq_player` | ✅ |
 | reproducible from a clean clone | ✅ `bootstrap.sh` + `build.sh` |
+
+## 8. Changes contributed back to upstream
+
+The port was not a read-only exercise: everything below landed in
+`github.com/runner365/moqlivecast`. Grouped by what it was for.
+
+### 8.1 To make it build (port)
+
+| change | where |
+|---|---|
+| QNX branch in the top-level `CMakeLists.txt`: configure OpenSSL with `qcc`, build `build_libs` only, install sources **and** generated headers | upstream `32cc9383`, `bfd98970` |
+| link `libiconv` for QNX targets (QNX ships iconv as a separate library) | upstream, top-level `CMakeLists.txt` |
+| `<stdint.h>` in `logger/logger.c` — `int64_t` is not implicit in a strict C build | upstream `ba473628` |
+| `<netinet/in.h>` before `<uv.h>` in `moq_transport_client.h` — `sockaddr_in6` is otherwise incomplete | upstream |
+| `-D_QNX_SOURCE` so POSIX declarations are visible under `-std=c++14` | build flags (see §4.2) |
+| `scripts/qcc-nodep` wrapper: qcc misparses `-MF` when a command also has `-o` and several inputs | this repo |
+
+### 8.2 New capability
+
+| change | where |
+|---|---|
+| **C ABI for camera SDKs** (`moq_source_create/start/push_video/push_audio/stop/destroy`, Annex-B→AVCC, ADTS→raw AAC, `-EAGAIN` backpressure) | upstream `bf3670e` |
+| reference feeder that parses an FLV and pushes through that ABI | upstream `bf3670e` |
+| publisher CLI: `--speed`, `--stats`, `--path`, `--console`, log file to `/tmp` | upstream `0f3e98e` |
+| `--only-video` / `--only-audio` | upstream `6b90122` |
+| per-frame diagnostics on both ends (`MOQ_CLIENT_DEBUG`, `MOQ_STREAM_DEBUG`) — the basis of every measurement in `05-results.md` | upstream `22c4773` |
+
+### 8.3 Bugs the port exposed
+
+| bug | symptom | fix |
+|---|---|---|
+| publishing required **both** an audio and a video track | a camera-only (video-only) FLV failed at connect with `connect_ex failed: -1`, 1 ms after resolving | upstream `2f207eaa` |
+| retransmission storm could kill the whole session | at ≥10 % loss the connection closed after 10–40 s. Retransmissions bypassed cwnd and pacing, so a lossy second produced a storm that fed its own loss; a chunk reaching 20 retransmissions with no ACK progress then triggered `on_connection_dead` → `NO_VIABLE_PATH` | upstream `8b5ac56f` |
+
+What `8b5ac56f` changed, precisely:
+
+| before | after |
+|---|---|
+| every retransmission bypassed cwnd and pacing | regular loss retransmissions go through `QuicConnectionSendRetransmit()` (cwnd + pacing) |
+| ACK-only packets were paced behind data | ACK-only bypasses cwnd/pacing (RFC 9002 §7.7) |
+| up to 4 PTO probes per timer | 2 per timer |
+
+The 20-retransmission cap itself is unchanged: it is a last-resort guard. The
+point of the fix is that the stack no longer manufactures the loss that used to
+reach it — which is why the 20 % runs no longer drop the session.

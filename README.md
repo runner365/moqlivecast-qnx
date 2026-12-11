@@ -1,53 +1,71 @@
 # moqlivecast on QNX 8.0
 
-QNX 8.0 (QNX Everywhere) port of **[moqlivecast](https://github.com/runner365/moqlivecast)** —
-a from-scratch C implementation of QUIC / HTTP/3 / WebTransport carrying
-MoQ Transport (`draft-ietf-moq-transport-22`).
+A **QNX 8.0 port of [moqlivecast](https://github.com/runner365/moqlivecast)** — a
+from-scratch C implementation of QUIC / HTTP/3 / WebTransport carrying MoQ
+Transport (`draft-ietf-moq-transport-22`) — plus a C ABI for camera SDKs and a
+measurement harness that reports what the transport actually does under loss.
 
-**One line:** live video that survives a bad network *without ever starving the
-control loop next to it* — the part Linux can only approximate and QNX can prove.
-
-This repository is **not** a fork. It contains the porting layer, the QNX build
-files, and the evidence. Source-level QNX support has been merged upstream.
-Upstream source is fetched by URL — see [`scripts/bootstrap.sh`](scripts/bootstrap.sh).
+> **Upstream relationship.** `moqlivecast` is an open-source project maintained by
+> the same author, public since September 2026 (MIT, ~40 stars). This repository
+> is **not a fork**: it references the upstream by URL at a pinned commit
+> ([`scripts/bootstrap.sh`](scripts/bootstrap.sh)) and contains the port, the C
+> ABI, the fixes contributed back upstream, and the evidence.
+> See [`docs/02-porting-notes.md` §8](docs/02-porting-notes.md) for every change.
 
 ---
 
-## Why QNX
+## What works today
 
-A teleoperated robot / ultrasound probe / remote vehicle needs two very
-different things on one box:
+Verified on a QNX 8.0 x86_64 target running in QEMU:
 
-| workload | requirement | what it needs from the OS |
+| | status |
+|---|---|
+| full `moqlivecast` server on QNX (`[wt-server] listening on 0.0.0.0:4433`) | ✅ |
+| publish from QNX over the public internet to a remote server | ✅ |
+| C ABI for camera SDKs (`moq_source_*`) + reference FLV feeder | ✅ |
+| per-frame latency measurement with a ±1 ms clock reference | ✅ |
+| loss sweep with `tc` scoped to one flow (SSH stays usable) | ✅ |
+
+Not done yet, and not claimed: `SCHED_FIFO`/APS integration for the media threads
+(`port/qnx/` is a skeleton), a real camera SDK on QNX hardware, and the
+prioritised control-stream experiment.
+
+---
+
+## Measured results
+
+Publisher in Hong Kong (QNX in QEMU) → server in Beijing, public internet,
+measured capacity **0.5–1 Mbps**. Loss injected with `tc` on both endpoints,
+scoped to UDP 4433 only. Full data: [`docs/05-results.md`](docs/05-results.md).
+
+### Uplink loss, 380 kbps stream
+
+| loss | outcome | wire rate required |
 |---|---|---|
-| 1 kHz servo / safety loop | jitter < 50 µs, never preempted | priority scheduling, no unbounded blocking |
-| H.264 live video over lossy links | p99 glass-to-glass < 100 ms | adaptive bitrate, pacing, loss recovery |
+| 0 % | plays | 380 kbps |
+| 10 % | plays | 422 kbps |
+| 15 % | plays (repeated) | 447 kbps |
+| **20 %** | **plays, 3/3 runs** | 475 kbps |
+| 25 % | 2/3 runs play, one freezes | 507 kbps |
 
-On a best-effort kernel the video encoder's burst can delay the control loop by
-milliseconds. On QNX the control loop gets a real priority, the media pipeline
-gets a bounded CPU budget (APS), and the whole thing is measurable with
-`tracelogger`. That is the story this repository has to prove with numbers,
-not adjectives.
+### Bidirectional loss
 
----
+| loss | 380 kbps | 300 kbps |
+|---|---|---|
+| 10 % | plays | — |
+| 15 % | plays | — |
+| **20 %** | **freezes twice** | **plays through** |
 
-## Architecture (target: route A — QNX as publisher)
+The last row is the point: same loss, same path, same hour — only the bitrate
+changed. The boundary is not a loss rate:
 
 ```
- QNX 8.0 target                                      Linux / PC
-┌────────────────────────────────────────┐        ┌──────────────────┐
-│ servo loop 1 kHz, SCHED_FIFO prio 20   │        │                  │
-│        (separate process, untouched)   │        │   moqlivecast    │
-│                                        │        │     server       │
-│ capture → encode → C SDK (moqlite)  ───┼── UDP ─┤  (moq-transport) ├──→ browser / ffplay
-│   prio 10      prio 5    prio 3        │        │                  │
-│        └── /dev/shmem zero-copy ──┘    │        └──────────────────┘
-└────────────────────────────────────────┘
-                  ▲ weak-network injection (netem / tc) between the two
+wire rate = bitrate / (1 − loss)      must stay under the path capacity
 ```
 
-The port seam is the **C SDK** (`moq_transport_client/` / `moqlite/`) — the
-smallest stable surface, and the one that belongs on a device anyway.
+380 kbps at 20 % loss needs 475 kbps; 300 kbps needs 375 kbps. On a ~500 kbps
+floor the first freezes and the second plays. A loss-rate claim without a bitrate
+and a capacity is not a measurement.
 
 ---
 
@@ -55,65 +73,88 @@ smallest stable surface, and the one that belongs on a device anyway.
 
 | Path | What it is |
 |---|---|
-| `cmake/toolchain-qnx800-*.cmake` | CMake toolchain files for `qcc` (aarch64 / x86_64) |
-| `scripts/` | bootstrap, build, QEMU image/run, weak-network injection |
-| `port/qnx/` | QNX platform layer: priorities, CPU affinity, monotonic clock |
-| `upstream-contrib/` | patches proposed upstream (media-source C API) |
-| `ports/yaml-cpp/` | `qnx-ports` recipe contributed for the QNX ecosystem |
+| `cmake/toolchain-qnx800-*.cmake` | CMake toolchain files for `qcc` (x86_64 / aarch64) |
+| `scripts/` | bootstrap, build, QEMU, deploy, loss injection, analysis |
+| `tools/qnx/clock_probe.c` | ±1 ms clock-offset probe (NTP-style over HTTP, no dependencies) |
+| `port/qnx/` | QNX platform layer (priorities, affinity, monotonic clock) — skeleton |
+| `upstream-contrib/media_source/` | the C ABI and its reference feeder, as merged upstream |
+| `ports/yaml-cpp/` | `qnx-ports` recipe contributed to the QNX ecosystem |
 | `patches/` | record of the source-level changes merged upstream |
-| `docs/01-why-qnx.md` | why QNX is the right foundation |
-| `docs/02-porting-notes.md` | what had to change and why (verified) |
-| `docs/03-build-guide.md` | cross-compilation instructions |
-| `docs/04-test-plan.md` | weak-network measurement method |
-| `apps/qnx-publisher/` | QNX-side publisher demo (test pattern first, camera later) |
+| `docs/01-why-qnx.md` | why QNX, and why MoQ rather than RTSP/WebRTC/AVTP |
+| `docs/02-porting-notes.md` | every change required, and the upstream contributions |
+| `docs/03-build-guide.md` | cross-compilation, step by step |
+| `docs/04-test-plan.md` | measurement method: topology, clock discipline, metrics |
+| `docs/05-results.md` | the measurements, with predictions and caveats |
 
 ---
 
-## Quick start (Linux host)
+## Quick start
+
+QNX SDP 8.0 is **Linux-host only** (free non-commercial licence).
 
 ```bash
-# 1. install QNX SDP 8.0 (Linux only — there is no macOS SDP)
-#    https://www.qnx.com/products/everywhere/  (free non-commercial licence)
-export QNX_SDP=/opt/qnx800        # directory that contains qnxsdp-env.sh
+export QNX_SDP=/opt/qnx800        # the directory containing qnxsdp-env.sh
 
-# 2. toolchain + upstream checkout at the pinned commit
-./scripts/env.sh
-./scripts/bootstrap.sh            # clones upstream by URL at a pinned commit
-
-# 3. cross-compile
-./scripts/build.sh                # -> build-qnx-aarch64/
-
-# 4. run it in QEMU
-./scripts/qemu-image.sh           # ~5-10 min, needs ~5 GB in the image dir
-./scripts/qemu-run.sh             # boots headless, ssh on :2222
-./scripts/deploy.sh               # scp the binaries into the VM
+./scripts/env.sh                  # source the QNX environment
+./scripts/bootstrap.sh            # fetch upstream at the pinned commit
+./scripts/build.sh x86_64         # -> build-qnx-x86_64/bin/
 ```
 
-## Evidence (fill in as the numbers land)
+Run it in QEMU:
 
-| scenario | p50 | p99 | control-loop jitter (max) | notes |
-|---|---|---|---|---|
-| LAN, 0 % loss | — | — | — | |
-| 2 % loss, 20 ms RTT | — | — | — | |
-| 5 % loss, 60 ms RTT, 20 ms jitter | — | — | — | |
-| same, video saturated to 100 % link | — | — | — | the point of the whole project |
+```bash
+./scripts/qemu-image.sh           # build the QNX image (~5-10 min, ~5 GB)
+./scripts/qemu-run.sh             # boot headless; forwards 4433/udp and 4433/tcp
+```
 
-Method: see [`docs/04-test-plan.md`](docs/04-test-plan.md).
+Deploy into the VM — the generated image has no working sshd (`/usr` is
+read-only), so files are fetched over HTTP from the host at `10.0.2.2`:
+
+```bash
+cd ~/share && python3 -m http.server 8000 &
+# in the QNX console:
+curl -o /data/moq/moqlivecast http://10.0.2.2:8000/moqlivecast
+```
+
+Details: [`docs/03-build-guide.md`](docs/03-build-guide.md).
 
 ---
 
-## Upstream relationship
+## Measuring
 
-* upstream: <https://github.com/runner365/moqlivecast>
-* pinned commit: recorded at the top of [`scripts/bootstrap.sh`](scripts/bootstrap.sh)
-* 源码级 QNX 支持已合入上游，记录见 [`patches/README.md`](patches/README.md)
-* QNX-only code never lives upstream until it is stable enough for a PR
-  (planned: `tools/qnx/` + a `qnx-ports` build recipe).
+```bash
+# 1. clock reference on one host
+python3 scripts/time_probe_server.py 9001
 
-## Status
+# 2. align the target's clock (±1 ms), then verify
+./clock_probe --sync 10.0.2.2 9001 5
+./clock_probe 10.0.2.2 9001 9
 
-Bootstrap stage. Nothing has been run on QNX yet — see the checklist in
-[`docs/02-porting-notes.md`](docs/02-porting-notes.md).
+# 3. degrade one flow only, so SSH keeps working
+sudo ./scripts/netem-target.sh apply 20 any 4433 eth0
+
+# 4. publish with per-frame logging
+MOQ_CLIENT_DEBUG=1 ./flv2moqtransport_client ./test360_300k.flv <host> 4433 live demo --only-video
+
+# 5. pair the logs and report
+python3 scripts/analyze_stream_debug.py client.log server.log --offset-ms <measured>
+```
+
+The method, including why the clock offset is measured twice per run, is in
+[`docs/04-test-plan.md`](docs/04-test-plan.md).
+
+---
+
+## Upstream contributions
+
+Thirteen changes landed upstream during this port — see
+[`docs/02-porting-notes.md` §8](docs/02-porting-notes.md). The two that mattered
+in the field:
+
+| commit | what |
+|---|---|
+| `2f207eaa` | a video-only source (what a camera sends) could not publish at all |
+| `8b5ac56f` | retransmissions bypassed cwnd/pacing, so a lossy second became a storm that could close the session |
 
 ## License
 
